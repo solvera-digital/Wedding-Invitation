@@ -67,7 +67,9 @@ textarea{min-height:90px;resize:vertical}
 .form-card .btn{width:100%;margin-top:18px}
 #rsvpMsg{font-size:12px;line-height:1.7;color:var(--wine);margin-top:12px}
 .guest-qr{background:#fffaf2;padding:26px;margin:24px auto;max-width:430px;border:1px solid var(--gold);display:none}
-#qrCanvas{display:flex;justify-content:center;margin:16px auto}
+#qrCanvas{display:flex;justify-content:center;align-items:center;margin:16px auto;min-height:180px}
+#qrCanvas img{display:block;width:200px;height:200px;max-width:100%;object-fit:contain;background:#fff;padding:6px;border:1px solid #eadfcf}
+#guestLookupStatus{font-size:11px;line-height:1.7;color:var(--muted);margin:8px auto;max-width:420px}
 .guest-qr .btn{margin:4px}
 .closing{background:radial-gradient(ellipse at center,#70263d,#35101d);color:var(--cream)}
 .closing h2{color:#f1dba9}.closing .lead{color:#f2e5d5}
@@ -380,7 +382,7 @@ body{overflow-x:hidden}
   <label for="message">UCAPAN &amp; DOA</label><textarea id="message" placeholder="Tuliskan doa terbaik untuk kedua mempelai..."></textarea>
   <button class="btn" onclick="submitRSVP()">Kirim konfirmasi</button><div id="rsvpMsg"></div>
  </div>
- <div class="guest-qr" id="guestQrCard"><div class="kicker">QR Code undangan pribadi</div><h3 id="qrGuestName"></h3><div id="qrCanvas"></div><p class="small">Tunjukkan QR ini kepada petugas saat check-in.</p><button class="btn" onclick="downloadGuestQR()">Unduh QR</button></div>
+ <div class="guest-qr" id="guestQrCard"><div class="kicker">QR Code undangan pribadi</div><h3 id="qrGuestName"></h3><div id="qrCanvas"></div><p class="small">Tunjukkan QR ini kepada petugas saat check-in.</p><p id="guestLookupStatus" aria-live="polite"></p><button class="btn" id="downloadQrBtn" onclick="downloadGuestQR()" disabled>Unduh QR</button></div>
 </div></section>
 
 <section class="closing"><div class="wrap reveal">
@@ -391,7 +393,6 @@ body{overflow-x:hidden}
 </div></section>
 <footer>UNDANGAN NGUNDUH MANTU · ARDIANZAH &amp; QINTYA · SOLVERA STUDIO</footer>
 </div>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <script>
 
 // Efek bunga dan hati jatuh yang lembut di seluruh halaman.
@@ -414,11 +415,113 @@ body{overflow-x:hidden}
  }
 })();
 
-(function(){
+// Personalisasi undangan Solvera Wedding melalui Apps Script JSONP.
+// ID undangan digunakan untuk lookup data tamu dan menentukan file QR PNG asli.
+const SOLVERA_API_URL='https://script.google.com/macros/s/AKfycbxTJp5gwk2EOGKKxwvkxpsqFChT3WN7ZXJRSe1Foax5GtGMCCZ1g-BwkXLVldiC50nhQQ/exec';
+const SOLVERA_QR_BASE_URL='https://solvera-digital.github.io/Wedding-Invitation/QR_PNG/';
+let currentGuestId='';
+let currentQrImageUrl='';
+
+function setGuestLookupStatus(message){
+ const status=document.getElementById('guestLookupStatus');
+ if(status) status.textContent=message||'';
+}
+
+function lookupGuestById(id){
+ return new Promise((resolve,reject)=>{
+  const callbackName='solveraLookup_'+Date.now()+'_'+Math.floor(Math.random()*1000000);
+  const params=new URLSearchParams({action:'lookup',id:id,callback:callbackName});
+  const script=document.createElement('script');
+  let finished=false;
+  const cleanup=()=>{
+   if(finished) return;
+   finished=true;
+   clearTimeout(timeout);
+   script.onerror=null;
+   if(script.parentNode) script.parentNode.removeChild(script);
+   try{delete window[callbackName]}catch(e){window[callbackName]=undefined}
+  };
+  const timeout=setTimeout(()=>{cleanup();reject(new Error('Waktu tunggu habis saat menghubungi database tamu.'))},15000);
+  window[callbackName]=(response)=>{
+   cleanup();
+   if(!response||response.ok!==true||!response.guest){
+    reject(new Error(response&&response.message?response.message:'Data tamu tidak ditemukan.'));
+    return;
+   }
+   resolve(response.guest);
+  };
+  script.async=true;
+  script.src=SOLVERA_API_URL+'?'+params.toString();
+  script.onerror=()=>{cleanup();reject(new Error('Tidak dapat terhubung ke layanan database undangan.'))};
+  document.head.appendChild(script);
+ });
+}
+
+function showOriginalGuestQr(id){
+ const holder=document.getElementById('qrCanvas');
+ const image=document.createElement('img');
+ const fileName=id+'.png';
+ const imageUrl=SOLVERA_QR_BASE_URL+encodeURIComponent(fileName);
+ image.alt='QR Code asli untuk undangan '+id;
+ image.loading='eager';
+ image.decoding='async';
+ image.onload=()=>{
+  currentQrImageUrl=imageUrl;
+  document.getElementById('downloadQrBtn').disabled=false;
+  setGuestLookupStatus('QR undangan asli berhasil dimuat.');
+ };
+ image.onerror=()=>{
+  currentQrImageUrl='';
+  setGuestLookupStatus('File QR '+fileName+' tidak dapat dimuat. Periksa file pada folder QR_PNG di repository.');
+ };
+ image.src=imageUrl;
+ holder.replaceChildren(image);
+}
+
+async function initGuestPersonalization(){
  const params=new URLSearchParams(window.location.search);
- const guest=params.get('to')||params.get('nama')||'Nama Tamu';
- document.getElementById('guestNameDisplay').textContent=guest.replace(/[<>]/g,'').trim()||'Nama Tamu';
-})();
+ const requestedId=(params.get('id')||'').trim().toUpperCase();
+ const display=document.getElementById('guestNameDisplay');
+ const qrCard=document.getElementById('guestQrCard');
+ const legacyName=(params.get('to')||params.get('nama')||'').replace(/[<>]/g,'').trim();
+
+ // Tautan lama tetap dapat menampilkan nama manual, tetapi tidak membuat QR baru.
+ if(!requestedId){
+  if(legacyName) display.textContent=legacyName;
+  return;
+ }
+
+ currentGuestId=requestedId;
+ qrCard.style.display='block';
+ document.getElementById('qrGuestName').textContent='Memuat data undangan...';
+ setGuestLookupStatus('Mengambil nama tamu dari database...');
+ display.textContent='Memuat nama tamu...';
+
+ // Batasi ID ke pola nama file yang memang tersedia di folder QR_PNG.
+ if(!/^NGM-\d{3}$/.test(requestedId)){
+  display.textContent='ID undangan tidak valid';
+  document.getElementById('qrGuestName').textContent='QR tidak tersedia';
+  setGuestLookupStatus('Format ID harus seperti NGM-001.');
+  return;
+ }
+
+ try{
+  const guest=await lookupGuestById(requestedId);
+  const guestId=String(guest.id||'').trim().toUpperCase();
+  const guestName=String(guest.name||'').trim();
+  if(!guestName) throw new Error('Nama tamu pada database masih kosong.');
+  if(guestId!==requestedId) throw new Error('ID tamu dari database tidak cocok dengan link undangan.');
+
+  display.textContent=guestName;
+  document.getElementById('qrGuestName').textContent=guestName;
+  document.getElementById('rsvpName').value=guestName;
+  showOriginalGuestQr(requestedId);
+ }catch(error){
+  display.textContent='Data tamu belum dapat dimuat';
+  document.getElementById('qrGuestName').textContent='QR tidak ditampilkan';
+  setGuestLookupStatus(error&&error.message?error.message:'Terjadi kesalahan saat memuat undangan.');
+ }
+}
 function revealLetter(){
  const cover=document.getElementById('cover');
  cover.classList.add('opened');
@@ -456,9 +559,17 @@ const observer=new IntersectionObserver(entries=>entries.forEach(e=>{if(e.isInte
 function tick(){const target=new Date('2026-12-13T10:00:00+07:00').getTime(),now=Date.now(),d=target-now;if(d<=0){['days','hours','minutes','seconds'].forEach(id=>document.getElementById(id).textContent='0');return}document.getElementById('days').textContent=Math.floor(d/86400000);document.getElementById('hours').textContent=Math.floor(d%86400000/3600000);document.getElementById('minutes').textContent=Math.floor(d%3600000/60000);document.getElementById('seconds').textContent=Math.floor(d%60000/1000)}
 tick();setInterval(tick,1000);
 function submitRSVP(){const name=document.getElementById('rsvpName').value.trim(),attendance=document.getElementById('attendance').value,msg=document.getElementById('message').value.trim();if(!name||!attendance){document.getElementById('rsvpMsg').textContent='Mohon isi nama dan konfirmasi kehadiran.';return}const record={name,attendance,count:document.getElementById('guestCount').value,message:msg,time:new Date().toISOString()};const all=JSON.parse(localStorage.getItem('ngunduhMantuRSVP')||'[]');all.push(record);localStorage.setItem('ngunduhMantuRSVP',JSON.stringify(all));document.getElementById('rsvpMsg').textContent='Terima kasih, '+name+'. Konfirmasi tersimpan di browser perangkat ini. Untuk diterima admin secara online, perlu integrasi database.';}
-function initGuestQR(){const id=new URLSearchParams(location.search).get('guest');if(!id)return;document.getElementById('guestQrCard').style.display='block';document.getElementById('qrGuestName').textContent='Kode tamu: '+id;if(window.QRCode)new QRCode(document.getElementById('qrCanvas'),{text:id,width:180,height:180,colorDark:'#4b1425',colorLight:'#ffffff',correctLevel:QRCode.CorrectLevel.H});}
-function downloadGuestQR(){const canvas=document.querySelector('#qrCanvas canvas');if(!canvas)return;const a=document.createElement('a');a.href=canvas.toDataURL('image/png');a.download='QR-undangan-ngunduh-mantu.png';a.click()}
-initGuestQR();
+function downloadGuestQR(){
+ if(!currentQrImageUrl||!currentGuestId) return;
+ const link=document.createElement('a');
+ link.href=currentQrImageUrl;
+ link.download=currentGuestId+'.png';
+ document.body.appendChild(link);
+ link.click();
+ link.remove();
+}
+
+initGuestPersonalization();
 </script>
 </body>
 </html>
